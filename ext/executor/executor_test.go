@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/webong/ext/res/system/graph"
 	"github.com/webong/vigilante/internal/action"
 	"github.com/webong/vigilante/internal/decision"
+	"github.com/webong/vigilante/internal/extlib"
 )
 
 // TestMain doubles as a supervised guest: Launch re-executes this binary with
@@ -109,7 +109,12 @@ func TestLaunchSupervisedGuest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := Launch(ctx, LaunchOptions{Store: graph.NewMemory(), Command: self})
+	store, err := extlib.OpenStore(ctx, "")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+	c, err := Launch(ctx, LaunchOptions{Store: store, Command: self})
 	if err != nil {
 		t.Fatalf("launch: %v", err)
 	}

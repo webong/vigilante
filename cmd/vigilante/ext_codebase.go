@@ -8,7 +8,7 @@ import (
 	"flag"
 	"io"
 
-	"github.com/webong/ext/res/system/graph"
+	cledger "github.com/webong/ext/pkg/ext-go/cengine/ledger"
 	"github.com/webong/vigilante/ext/agent"
 	"github.com/webong/vigilante/ext/codebase"
 )
@@ -75,7 +75,7 @@ func codebaseConfig(cfg Config) codebase.Config {
 	return codebase.Config{}
 }
 
-func openCodebase(ctx context.Context, out io.Writer, cfg *Config, mode, target string, store graph.Store) (agent.CodebaseService, func(context.Context) error, error) {
+func openCodebase(ctx context.Context, out io.Writer, cfg *Config, mode, target string, store *cledger.NativeStore) (agent.CodebaseService, func(context.Context) error, error) {
 	if !hasFeatureExtension(codebaseExtName) {
 		return nil, nil, nil
 	}

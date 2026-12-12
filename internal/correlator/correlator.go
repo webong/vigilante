@@ -15,9 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/webong/ext/res/system"
-	"github.com/webong/ext/res/system/graph"
-	"github.com/webong/ext/res/system/network"
+	cledger "github.com/webong/ext/pkg/ext-go/cengine/ledger"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger/observation"
+	"github.com/webong/ext/res/system/service/network"
 	"github.com/webong/vigilante/ext/agent"
 	"github.com/webong/vigilante/internal/deps"
 	"github.com/webong/vigilante/internal/redact"
@@ -34,7 +35,7 @@ type ProcessEntry struct {
 
 // Options configures the Correlator.
 type Options struct {
-	SystemGraph *system.Graph
+	SystemGraph *cledger.Graph
 	Gateway     *agent.Gateway
 	Repo        agent.CodebaseService
 	CacheTTL    time.Duration
@@ -51,8 +52,8 @@ type Options struct {
 // context via github.com/webong/ext/res/system, projects topological facts into
 // graph.Store, and dispatches interesting flows to the agent gateway.
 type Correlator struct {
-	sysGraph       *system.Graph
-	store          graph.Store
+	sysGraph       *cledger.Graph
+	store          ledger.Store
 	gateway        *agent.Gateway
 	repoIdx        agent.CodebaseService
 	cacheTTL       time.Duration
@@ -80,7 +81,7 @@ func New(opts Options) (*Correlator, error) {
 	if opts.Gateway == nil {
 		return nil, fmt.Errorf("agent gateway is required")
 	}
-	if err := schema.Register(opts.SystemGraph.Store); err != nil {
+	if err := schema.Register(context.Background(), opts.SystemGraph.Store); err != nil {
 		return nil, err
 	}
 	ttl := opts.CacheTTL
@@ -116,12 +117,9 @@ func New(opts Options) (*Correlator, error) {
 // RefreshBaseline runs an initial host, process, and network discovery pass
 // using github.com/webong/ext/res/system and github.com/webong/ext/res/system/network.
 func (c *Correlator) RefreshBaseline(ctx context.Context) error {
-	hostInv, err := c.sysGraph.ScanHost(ctx)
-	if err != nil {
-		hostInv, _ = system.DiscoverHost(ctx)
-	}
+	hostInv, _ := c.sysGraph.ScanHost(ctx)
 
-	procSnap, procErr := c.sysGraph.ScanProcesses(ctx, system.ProcessOptions{
+	procSnap, procErr := c.sysGraph.ScanProcesses(ctx, observation.ProcessOptions{
 		MaxProcesses: 1024,
 		MaxResources: 512,
 		Timeout:      5 * time.Second,
@@ -314,16 +312,16 @@ func (c *Correlator) sourceExcerpt(file string, start, end int) string {
 	return text
 }
 
-func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEvent, procEntry ProcessEntry, netSnap network.Snapshot, cb *agent.CodebaseContext) (graph.Commit, error) {
+func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEvent, procEntry ProcessEntry, netSnap network.Snapshot, cb *agent.CodebaseContext) (ledger.Commit, error) {
 	now := time.Now().UTC()
-	prov := graph.Provenance{Source: "vigilante", Operation: "flow-mirrored", At: now}
+	prov := ledger.Provenance{Source: "vigilante", Operation: "flow-mirrored", At: now}
 
 	listenerID := "listener/" + hashID(ev.DstAddr)
 	flowID := "flow/" + ev.FlowID
 	procID := "process-ref/" + strconv.Itoa(procEntry.Process.PID)
 	topoID := "topology/" + netSnap.Platform
 
-	vertices := []graph.Vertex{
+	vertices := []ledger.Vertex{
 		{
 			ID:   listenerID,
 			Kind: schema.KindListener,
@@ -371,7 +369,7 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 		},
 	}
 
-	edges := []graph.Edge{
+	edges := []ledger.Edge{
 		{
 			ID:         "accepts/" + hashID(listenerID+"->"+flowID),
 			From:       listenerID,
@@ -397,7 +395,7 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 
 	if cb != nil {
 		codebaseID := "codebase/" + hashID(cb.Source+"|"+cb.TreeDigest)
-		vertices = append(vertices, graph.Vertex{
+		vertices = append(vertices, ledger.Vertex{
 			ID:   codebaseID,
 			Kind: schema.KindCodebase,
 			Attributes: map[string]any{
@@ -408,7 +406,7 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 			},
 			Provenance: prov,
 		})
-		edges = append(edges, graph.Edge{
+		edges = append(edges, ledger.Edge{
 			ID:         "built-from/" + hashID(procID+"->"+codebaseID),
 			From:       procID,
 			To:         codebaseID,
@@ -419,7 +417,7 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 		if cb.MatchedRoute != nil {
 			mr := cb.MatchedRoute
 			routeID := "route/" + hashID(codebaseID+"|"+mr.Method+"|"+mr.Pattern+"|"+mr.File)
-			vertices = append(vertices, graph.Vertex{
+			vertices = append(vertices, ledger.Vertex{
 				ID:   routeID,
 				Kind: schema.KindRouteHandler,
 				Attributes: map[string]any{
@@ -431,14 +429,14 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 				Provenance: prov,
 			})
 			edges = append(edges,
-				graph.Edge{
+				ledger.Edge{
 					ID:         "exposes-route/" + hashID(codebaseID+"->"+routeID),
 					From:       codebaseID,
 					To:         routeID,
 					Type:       schema.RelExposesRoute,
 					Provenance: prov,
 				},
-				graph.Edge{
+				ledger.Edge{
 					ID:         "matches-route/" + hashID(flowID+"->"+routeID),
 					From:       flowID,
 					To:         routeID,
@@ -457,7 +455,7 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 	for i := 0; i < maxDeps; i++ {
 		dep := procEntry.Deps.Dependencies[i]
 		depID := "dep/" + hashID(dep.Ecosystem+":"+dep.Path+"@"+dep.Version)
-		vertices = append(vertices, graph.Vertex{
+		vertices = append(vertices, ledger.Vertex{
 			ID:   depID,
 			Kind: schema.KindDependency,
 			Attributes: map[string]any{
@@ -468,7 +466,7 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 			},
 			Provenance: prov,
 		})
-		edges = append(edges, graph.Edge{
+		edges = append(edges, ledger.Edge{
 			ID:         "depends-on/" + hashID(procID+"->"+depID),
 			From:       procID,
 			To:         depID,
@@ -477,7 +475,7 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 		})
 	}
 
-	return c.store.Apply(ctx, graph.Transaction{
+	return c.store.Apply(ctx, ledger.Transaction{
 		Namespace: schema.Namespace,
 		Vertices:  vertices,
 		Edges:     edges,
@@ -486,13 +484,13 @@ func (c *Correlator) projectFlowToGraph(ctx context.Context, ev agent.PacketEven
 
 func (c *Correlator) projectAlertToGraph(ctx context.Context, ev agent.PacketEvent, v agent.Verdict) error {
 	now := time.Now().UTC()
-	prov := graph.Provenance{Source: "vigilante.agent", Operation: "triage-alert", At: now}
+	prov := ledger.Provenance{Source: "vigilante.agent", Operation: "triage-alert", At: now}
 	flowID := "flow/" + ev.FlowID
 	alertID := "alert/" + hashID(ev.FlowID+"|"+now.Format(time.RFC3339Nano))
 
-	_, err := c.store.Apply(ctx, graph.Transaction{
+	_, err := c.store.Apply(ctx, ledger.Transaction{
 		Namespace: schema.Namespace,
-		Vertices: []graph.Vertex{
+		Vertices: []ledger.Vertex{
 			{
 				ID:   alertID,
 				Kind: schema.KindAgentAlert,
@@ -505,7 +503,7 @@ func (c *Correlator) projectAlertToGraph(ctx context.Context, ev agent.PacketEve
 				Provenance: prov,
 			},
 		},
-		Edges: []graph.Edge{
+		Edges: []ledger.Edge{
 			{
 				ID:         "triggered/" + hashID(flowID+"->"+alertID),
 				From:       flowID,

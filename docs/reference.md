@@ -184,11 +184,13 @@ identify the source file. Relative paths still resolve from the working director
 
 The legacy flat keys (`policy: <path>`, `action_allow`, `action_ttl`, `alert_file`, `alert_min_severity`, …) still work; the inline blocks are just a more readable way to set the same values.
 
-Placement settings include `mode`, `protocol`, `transports`, `passive_iface`, and
-`passive_ports`. Decoder settings are described below. `middle` currently uses
-the existing `sidecar_*` keys. One CLI-only setting remains: `-inline-queue`
-(default `100`); `inline_queue` is not accepted in configuration yet. Configuration
-files load at startup; only a separately referenced policy file supports live reload.
+Placement settings include `mode`, `protocol`, `transports`, `inline_queue`,
+`passive_iface`, `passive_ports`, and `admin_listen`. Decoder settings are
+described below. `middle` uses the `sidecar_*` keys. Setting `admin_listen`
+mounts `/healthz`, `/ready`, `/metrics`, `/obs/*`, `/obs/stream`, and `/lookout/`
+on a dedicated operator address across every mode (keeping them off public
+reverse-proxy ports). Configuration files load at startup; only a separately
+referenced policy file supports live reload.
 
 ## Linux inline interception
 

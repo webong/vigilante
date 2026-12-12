@@ -1,0 +1,109 @@
+{
+  "schema": "ext.library.citation/v1",
+  "library": "ext_ledger",
+  "version": "0.3.0",
+  "assets": [
+    {
+      "targets": [
+        "linux/amd64"
+      ],
+      "url": "https://github.com/webong/ext/releases/download/ext-ledger-v0.3.0/ext-ledger-0.3.0-linux-x86_64.tar.gz",
+      "sha256": "b76220ce204ec8c7b60d1d76a1a18b7e22e001ba730862efa0f0dc423c43e538",
+      "root": "ext-ledger-0.3.0-linux-x86_64",
+      "drivers": {
+        "cgo": {
+          "include": "include",
+          "static": "lib/libext_ledger.a",
+          "cflags": [
+            "-DEXT_LEDGER_STATIC"
+          ],
+          "ldflags": [
+            "-lpthread",
+            "-lm",
+            "-ldl"
+          ]
+        },
+        "purego": {
+          "shared": "lib/libext_ledger.so.0"
+        }
+      }
+    },
+    {
+      "targets": [
+        "linux/arm64"
+      ],
+      "url": "https://github.com/webong/ext/releases/download/ext-ledger-v0.3.0/ext-ledger-0.3.0-linux-aarch64.tar.gz",
+      "sha256": "c1c0d95ce4d482a02e338ff967b29659a43b4f6d56bc2acf0c15fddac11b1d3d",
+      "root": "ext-ledger-0.3.0-linux-aarch64",
+      "drivers": {
+        "cgo": {
+          "include": "include",
+          "static": "lib/libext_ledger.a",
+          "cflags": [
+            "-DEXT_LEDGER_STATIC"
+          ],
+          "ldflags": [
+            "-lpthread",
+            "-lm",
+            "-ldl"
+          ]
+        },
+        "purego": {
+          "shared": "lib/libext_ledger.so.0"
+        }
+      }
+    },
+    {
+      "targets": [
+        "darwin/amd64",
+        "darwin/arm64"
+      ],
+      "url": "https://github.com/webong/ext/releases/download/ext-ledger-v0.3.0/ext-ledger-0.3.0-macos-universal.tar.gz",
+      "sha256": "4fb060f75c0527d8ce3fc6b804409024635a14d13a88dd0851b0bab277f028e2",
+      "root": "ext-ledger-0.3.0-macos-universal",
+      "drivers": {
+        "cgo": {
+          "include": "include",
+          "static": "lib/libext_ledger.a",
+          "cflags": [
+            "-DEXT_LEDGER_STATIC"
+          ],
+          "ldflags": [
+            "-lpthread",
+            "-framework CoreFoundation",
+            "-framework ApplicationServices"
+          ]
+        },
+        "purego": {
+          "shared": "lib/libext_ledger.0.dylib"
+        }
+      }
+    },
+    {
+      "targets": [
+        "windows/amd64"
+      ],
+      "url": "https://github.com/webong/ext/releases/download/ext-ledger-v0.3.0/ext-ledger-0.3.0-windows-x86_64.tar.gz",
+      "sha256": "7d427440b94be7e396872f1eb97420bf5e00fdc37af585b9335372155efe1ffe",
+      "root": "ext-ledger-0.3.0-windows-x86_64",
+      "drivers": {
+        "purego": {
+          "shared": "bin/ext_ledger.dll"
+        }
+      }
+    },
+    {
+      "targets": [
+        "windows/arm64"
+      ],
+      "url": "https://github.com/webong/ext/releases/download/ext-ledger-v0.3.0/ext-ledger-0.3.0-windows-aarch64.tar.gz",
+      "sha256": "8aa017f6a7095c14ce9d7f508eaf4b2563cf3d105b536e9f50c5633c75d4400e",
+      "root": "ext-ledger-0.3.0-windows-aarch64",
+      "drivers": {
+        "purego": {
+          "shared": "bin/ext_ledger.dll"
+        }
+      }
+    }
+  ]
+}

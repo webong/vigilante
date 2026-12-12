@@ -6,17 +6,17 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Point -config at your config file; CLI flags in ExecStart override it.
-ExecStart=/usr/local/bin/vigilante -config /etc/vigilante/vigilante.json
+# Point -config at your YAML/JSON config file; CLI flags in ExecStart override it.
+ExecStart=/usr/local/bin/vigilante -config /etc/vigilante/vigilante.yaml
 Restart=on-failure
 RestartSec=3
 
-# Run as a dedicated unprivileged user for the tap; grant CAP_NET_ADMIN only
-# when using -block-mode iptables/nft (see comments below).
+# Run as a dedicated unprivileged user; add AmbientCapabilities below only when
+# using passive capture (CAP_NET_RAW), inline NFQUEUE, or iptables/nft blocking (CAP_NET_ADMIN).
 User=vigilante
 Group=vigilante
 
-# Alert store + config locations.
+# Alert store + SQLite history + config locations.
 Environment=VIGILANTE_STATE=/var/lib/vigilante
 StateDirectory=vigilante
 LogsDirectory=vigilante
@@ -28,12 +28,15 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/var/lib/vigilante /var/log/vigilante
-# For -block-mode iptables/nft, add:
+# For passive capture:
+#   AmbientCapabilities=CAP_NET_RAW
+#   CapabilityBoundingSet=CAP_NET_RAW
+# For inline NFQUEUE or -block-mode iptables/nft:
 #   AmbientCapabilities=CAP_NET_ADMIN
 #   CapabilityBoundingSet=CAP_NET_ADMIN
 
-# Secret material (repo token, planner token) should come from a credential
-# file, not the unit file:
+# Secret material (tokens, sensor key, LLM API key) should come from an env
+# file with mode 0600, not the unit file:
 # EnvironmentFile=-/etc/vigilante/vigilante.env
 
 [Install]

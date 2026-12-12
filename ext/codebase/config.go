@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/webong/ext/res/system/graph"
+	cledger "github.com/webong/ext/pkg/ext-go/cengine/ledger"
 )
 
 // Config holds the configuration contributed to Vigilante by the codebase
@@ -345,7 +345,7 @@ func stripComment(val string) string {
 // OpenFromConfig starts the codebase mapping extension when configured. When
 // disabled or unconfigured, it returns (nil, nil, nil) so Vigilante runs
 // without codebase indexing.
-func OpenFromConfig(ctx context.Context, out io.Writer, cfg Config, mode, target string, store graph.Store) (Service, func(context.Context) error, error) {
+func OpenFromConfig(ctx context.Context, out io.Writer, cfg Config, mode, target string, store *cledger.NativeStore) (Service, func(context.Context) error, error) {
 	if cfg.Enabled != nil && !*cfg.Enabled {
 		return nil, nil, nil
 	}

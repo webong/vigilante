@@ -47,6 +47,8 @@ type Config struct {
 	CaptureFile         string   `yaml:"capture_file" json:"capture_file"`
 	DecodeTLS           *bool    `yaml:"decode_tls" json:"decode_tls"`
 	Protocol            string   `yaml:"protocol" json:"protocol"`
+	InlineQueue         int      `yaml:"inline_queue" json:"inline_queue"`
+	InlineQueueSet      bool     `yaml:"-" json:"-"`
 	Transports          string   `yaml:"transports" json:"transports"`
 	// Mode: demo | http | tcp | middleware | gateway | passive | sidecar | agent-test | agent-worker
 	Mode string `yaml:"mode" json:"mode"`
@@ -59,7 +61,8 @@ type Config struct {
 	// Gateway posture: local | external:<url>
 	Gateway string `yaml:"gateway" json:"gateway"`
 
-	Listen string `yaml:"listen" json:"listen"`
+	Listen      string `yaml:"listen" json:"listen"`
+	AdminListen string `yaml:"admin_listen" json:"admin_listen"`
 	// SidecarListen is the listen address for -mode sidecar (ingress decision API).
 	SidecarListen string `yaml:"sidecar_listen" json:"sidecar_listen"`
 	// SidecarToken requires bearer auth on the sidecar's decision endpoints.
@@ -219,6 +222,8 @@ func loadConfigs(paths []string) (Config, error) {
 				replace = replace || keys["alerts"]
 			case field.Name == "SidecarCacheTTLSet":
 				replace = keys["sidecar_cache_ttl"]
+			case field.Name == "InlineQueueSet":
+				replace = keys["inline_queue"]
 			case field.Name == "EvalMinRecallSet":
 				replace = keys["eval_min_recall"]
 			case field.Name == "EvalMaxFPRSet":
@@ -305,6 +310,7 @@ func decodeJSON(data []byte) (Config, error) {
 		}
 	}
 	_, c.SidecarCacheTTLSet = raw["sidecar_cache_ttl"]
+	_, c.InlineQueueSet = raw["inline_queue"]
 	_, c.EvalMinRecallSet = raw["eval_min_recall"]
 	_, c.EvalMaxFPRSet = raw["eval_max_fpr"]
 
@@ -599,6 +605,8 @@ func decodeYAML(data []byte) (Config, error) {
 		switch key {
 		case "sidecar_cache_ttl":
 			c.SidecarCacheTTLSet = true
+		case "inline_queue":
+			c.InlineQueueSet = true
 		case "eval_min_recall":
 			c.EvalMinRecallSet = true
 		case "eval_max_fpr":

@@ -11,25 +11,22 @@ server, put Vigilante in front of your app, or let it quietly watch.
 
 ## Get started
 
-Vigilante runs as a single executable. You don't need Go or a source checkout to
-use a prebuilt bundle.
+Vigilante runs as a single executable—no Go toolchain or source checkout required. Prebuilt bundles are published on the [releases page](https://github.com/webong/vigilante/releases) for Linux, macOS, and Windows (Intel/AMD and ARM64).
 
-**Release status:** bundles are configured for Linux, macOS, and Windows on
-Intel/AMD and ARM64. The first public download is still pending on the
-[releases page](https://github.com/webong/vigilante/releases). These instructions
-assume you've received a bundle and installed its executable as `vigilante` on
-your PATH (`vigilante.exe` on Windows).
+Install the latest release on Linux or macOS (verifies SHA-256 automatically):
 
-For example, with a Linux Intel/AMD bundle already downloaded:
+```sh
+curl -fsSL https://raw.githubusercontent.com/webong/vigilante/main/install.sh | sh
+```
+
+Or download a bundle manually from the [releases page](https://github.com/webong/vigilante/releases), for example on Linux Intel/AMD:
 
 ```sh
 tar -xzf vigilante_linux_amd64.tar.gz
 sudo install -m 755 vigilante-linux-amd64 /usr/local/bin/vigilante
 ```
 
-Choose the matching archive for your platform. On macOS, the executable uses the
-`darwin` name; on Windows, extract the ZIP and add its executable folder to PATH
-after renaming the executable to `vigilante.exe`.
+On Windows, extract the ZIP and add its folder to `PATH` (each bundle also includes the `vigilante-action-webhook` executor plugin).
 
 Try the built-in demonstration:
 
@@ -40,25 +37,21 @@ vigilante demo
 It runs a sample app, sends example requests, and prints the results. No agent
 account is needed.
 
-For your own app, save this as `vigilante.yaml`:
-
-```yaml
-mode: reverse
-listen: "127.0.0.1:8080"
-target: "http://127.0.0.1:3000"
-agent: builtin
-alert_file: ./alerts.jsonl
-```
-
-Then start Vigilante:
+For your own app, generate a starter config and check your environment:
 
 ```sh
+vigilante init reverse -out vigilante.yaml
+vigilante doctor -config vigilante.yaml
 vigilante -config vigilante.yaml
 ```
 
-Visit `http://127.0.0.1:8080`. Requests go to your app on port 3000, and findings go
-to `alerts.jsonl`. Replace `builtin` with your preferred agent when you're ready.
-The built-in detector catches a small set of common patterns; it isn't an AI agent.
+Or run the bundled Docker Compose stack to try Vigilante in front of a sample app with the Lookout console right away:
+
+```sh
+docker compose -f deploy/docker-compose.yml up --build
+```
+
+Visit `http://127.0.0.1:8080` to send traffic through Vigilante, and open `http://127.0.0.1:9091/lookout/` to watch live flows and findings in the Lookout console. Replace `builtin` with your preferred agent when you're ready. The built-in detector catches a small set of common patterns; it isn't an AI agent.
 
 ## Choose how to use it
 
@@ -68,8 +61,9 @@ The built-in detector catches a small set of common patterns; it isn't an AI age
 | **reverse** | You want Vigilante in front of an app or service. |
 | **middle** | You already use nginx, Traefik, or another web server. |
 | **inline** | You want to apply traffic rules directly on a Linux server or gateway. |
+| **server** | You want one central console and policy hub for a fleet of edge sensors. |
 
-Select a mode in your YAML file or with `vigilante run <mode>`.
+Select a mode in your YAML file, generate a starter file with `vigilante init <mode>`, or launch directly with `vigilante run <mode>` (or `vigilante server`).
 
 ### Passive — watch without rerouting
 
@@ -315,10 +309,29 @@ Later files override earlier settings. Command-line flags override files.
 Lists and the `policy`, `actions`, and `alerts` sections are replaced as a whole.
 YAML and JSON are both supported.
 
-Use `mode` to select any of the four modes. The queue number for inline mode is
-currently a command-line option only. See the
-[configuration reference](docs/reference.md#configuration-details) for all merge
-rules and the [example configuration](deploy/vigilante.yaml.example).
+Use `mode` to select any mode (`reverse`, `passive`, `middle`, `inline`, or `server`), including `inline_queue` for inline mode and `admin_listen` for a dedicated operator port. Validate layered configs before starting with:
+
+```sh
+vigilante doctor -config base.yaml -config production.yaml
+```
+
+See the [configuration reference](docs/reference.md#configuration-details) for all merge rules and the [example configuration](deploy/vigilante.yaml.example).
+
+## Watch live traffic & manage a fleet
+
+Enable evidence storage and a dedicated operator listener to inspect flows, alerts, actors, and actions in the **Lookout console** (`/lookout/`) and over the JSON/SSE API (`/obs/*`, `/obs/stream`):
+
+```yaml
+admin_listen: "127.0.0.1:9091"
+alert_file: ./alerts.jsonl
+history_file: ./vigilante.db
+obs: true
+lookout: true
+```
+
+Setting `admin_listen` keeps `/obs/*` and `/lookout/` off your public traffic port and makes them available in every mode—including `passive`, `middle`, `inline`, and TCP `reverse`. Protect operator endpoints with `obs_token` / `lookout_token` (or `VIGILANTE_OBS_TOKEN` / `VIGILANTE_LOOKOUT_TOKEN`) before exposing them beyond localhost.
+
+To coordinate multiple hosts, run one central server (`vigilante init server`) and point each edge sensor at it with `server:` and `sensor_key:` (`VIGILANTE_SENSOR_KEY`). Sensors keep per-flow triage at the edge, ship sanitized findings to the server, and reconcile fleet-wide blocks back to the host.
 
 ## Decide what happens when something looks wrong
 
@@ -330,10 +343,6 @@ alert_min_severity: high
 ```
 
 You can also send findings to your own service with `alert_deliver_url`.
-With an alert store enabled, reverse HTTP mode exposes recent findings
-at `/obs/alerts` and a sample viewer at `/obs/dashboard` on their listener.
-Middle mode provides `/healthz`, `/ready`, and `/metrics`; use your configured
-alert file or delivery destination for its findings.
 
 Blocking is a separate choice. Request rules can reject traffic in reverse,
 middle, or inline mode. Agent-triggered host actions require your configured

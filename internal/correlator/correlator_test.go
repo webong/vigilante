@@ -11,13 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/webong/ext/res/system"
-	"github.com/webong/ext/res/system/graph"
-	"github.com/webong/ext/res/system/supervisor"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger/observation"
 	"github.com/webong/vigilante/ext/agent"
 	"github.com/webong/vigilante/ext/codebase"
 	"github.com/webong/vigilante/internal/correlator"
 	"github.com/webong/vigilante/internal/deps"
+	"github.com/webong/vigilante/internal/extlib"
 	"github.com/webong/vigilante/internal/schema"
 	"github.com/webong/vigilante/pkg/tap"
 )
@@ -26,14 +25,13 @@ func TestEndToEndMirrorAndAgentPipeline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// 1. Initialize shared ext graph store + system graph.
-	store := graph.NewMemory()
-	defer store.Close()
-
-	sysGraph, err := system.New(store)
+	// 1. Initialize shared ext C ledger store + system graph.
+	sysGraph, err := extlib.OpenGraph(ctx, "")
 	if err != nil {
-		t.Fatalf("system.New: %v", err)
+		t.Fatalf("extlib.OpenGraph: %v", err)
 	}
+	defer sysGraph.Close()
+	store := sysGraph.Store
 
 	// 2. Index a sample codebase directory with route handlers and file/SQL sinks.
 	repoDir := t.TempDir()
@@ -211,36 +209,33 @@ func TestSupervisedOutOfProcessAgentAndReverseQuery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	store := graph.NewMemory()
-	defer store.Close()
-
-	sysGraph, err := system.New(store)
+	sysGraph, err := extlib.OpenGraph(ctx, "")
 	if err != nil {
-		t.Fatalf("system.New: %v", err)
+		t.Fatalf("extlib.OpenGraph: %v", err)
 	}
+	defer sysGraph.Close()
+	store := sysGraph.Store
 	// Observe current process so ext.system has process-resource nodes for reverse queries.
-	if snap, err := system.InspectProcess(ctx, os.Getpid(), system.ProcessOptions{MaxResources: 128, Timeout: 3 * time.Second}); err == nil {
-		_ = sysGraph.ObserveProcesses(ctx, snap)
-	}
+	_, _ = sysGraph.InspectProcess(ctx, os.Getpid(), observation.ProcessOptions{MaxResources: 128, Timeout: 3 * time.Second})
 
-	// Launch this test binary as a supervised agent subprocess via ext/res/system/supervisor.
+	// Launch this test binary as a supervised agent subprocess via cengine/ledger/supervisor.
 	testExe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
 	secretResolved := false
-	gw, sup, err := agent.NewSupervisedGateway(ctx, agent.SupervisedOptions{
+	gw, _, err := agent.NewSupervisedGateway(ctx, agent.SupervisedOptions{
 		Store:   store,
 		Command: testExe,
 		Args:    []string{"-test.run=^TestSupervisedOutOfProcessAgentAndReverseQuery$"},
 		Environment: map[string]string{
 			"VIGILANTE_TEST_WORKER": "1",
 		},
-		SecretRefs: map[string]supervisor.SecretReference{
+		SecretRefs: map[string]agent.SecretReference{
 			"LLM_API_KEY": {Scope: "keychain", ID: "vigilante-agent-key"},
 		},
-		SecretResolver: func(_ context.Context, ref supervisor.SecretReference) (string, error) {
+		SecretResolver: func(_ context.Context, ref agent.SecretReference) (string, error) {
 			if ref.Scope == "keychain" && ref.ID == "vigilante-agent-key" {
 				secretResolved = true
 				return "sk-ephemeral-resolved-secret", nil
@@ -253,7 +248,6 @@ func TestSupervisedOutOfProcessAgentAndReverseQuery(t *testing.T) {
 		t.Fatalf("NewSupervisedGateway: %v", err)
 	}
 	defer gw.Close(ctx)
-	defer sup.Close(ctx)
 
 	if !secretResolved {
 		t.Errorf("expected supervisor SecretResolver to be called for LLM_API_KEY")

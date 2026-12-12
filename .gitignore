@@ -1,5 +1,8 @@
 # Binaries and build artifacts
 /vigilante
+/internal/extlib/embedded/lib/
+/internal/extlib/embedded/purego_*.go
+/internal/extlib/embedded/cgo_*.go
 *.exe
 *.dll
 *.so

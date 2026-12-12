@@ -22,6 +22,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Embed ext_ledger
+        run: go generate ./internal/extlib
       - name: Build
         run: go build ./...
       - name: Vet

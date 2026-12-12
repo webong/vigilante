@@ -18,6 +18,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Fetch ext_ledger
+        run: go generate ./internal/extlib
       - name: Vet
         run: go vet ./...
       - name: Test
@@ -49,6 +51,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Embed ext_ledger
+        env:
+          TARGET: ${{ matrix.goos }}/${{ matrix.goarch }}
+        run: go generate ./internal/extlib
       - name: Build
         env:
           GOOS: ${{ matrix.goos }}
@@ -57,17 +63,27 @@ jobs:
         run: |
           mkdir -p dist
           bin="dist/vigilante-${{ matrix.goos }}-${{ matrix.goarch }}"
-          if [ "$GOOS" = "windows" ]; then bin="$bin.exe"; fi
-          go build -trimpath -ldflags="-s -w" -o "$bin" ./cmd/vigilante
+          hook="dist/vigilante-action-webhook-${{ matrix.goos }}-${{ matrix.goarch }}"
+          if [ "$GOOS" = "windows" ]; then bin="$bin.exe"; hook="$hook.exe"; fi
+          ver="${GITHUB_REF_NAME:-dev}"
+          commit="${GITHUB_SHA:-none}"
+          date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ldflags="-s -w -X main.buildVersion=${ver} -X main.buildCommit=${commit} -X main.buildDate=${date}"
+          go build -trimpath -ldflags="${ldflags}" -o "$bin" ./cmd/vigilante
+          go build -trimpath -ldflags="-s -w" -o "$hook" ./cmd/vigilante-action-webhook
       - name: Package
         run: |
           cd dist
           name="vigilante_${{ matrix.goos }}_${{ matrix.goarch }}"
           if [ "${{ matrix.goos }}" = "windows" ]; then
-            zip "$name.zip" "vigilante-${{ matrix.goos }}-${{ matrix.goarch }}.exe"
+            zip "$name.zip" \
+              "vigilante-${{ matrix.goos }}-${{ matrix.goarch }}.exe" \
+              "vigilante-action-webhook-${{ matrix.goos }}-${{ matrix.goarch }}.exe"
             sha256sum "$name.zip" > "$name.zip.sha256"
           else
-            tar czf "$name.tar.gz" "vigilante-${{ matrix.goos }}-${{ matrix.goarch }}"
+            tar czf "$name.tar.gz" \
+              "vigilante-${{ matrix.goos }}-${{ matrix.goarch }}" \
+              "vigilante-action-webhook-${{ matrix.goos }}-${{ matrix.goarch }}"
             sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           fi
       - name: Upload artifact

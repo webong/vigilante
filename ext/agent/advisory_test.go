@@ -6,10 +6,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/webong/ext/pkg/ext-go/engine"
-	"github.com/webong/ext/pkg/ext-go/engine/guest/author"
-	"github.com/webong/ext/res/system/graph"
+	engine "github.com/webong/ext/pkg/ext-go/engine/plugin"
+	"github.com/webong/ext/pkg/ext-go/engine/plugin/guest/author"
 	"github.com/webong/vigilante/internal/deps"
+	"github.com/webong/vigilante/internal/extlib"
 )
 
 func TestAgentCanResearchAdvisoriesThroughHost(t *testing.T) {
@@ -31,7 +31,12 @@ func TestAgentCanResearchAdvisoriesThroughHost(t *testing.T) {
 		}
 		return Verdict{FlowID: env.Event.FlowID, Severity: "low", Action: "review", Summary: "agent investigated advisory", Findings: []Finding{{Subject: "example@1.0.0", Claim: "advisory present", Sources: []string{out.Advisories[0].URL}}}}, nil
 	}
-	gw, err := NewInProcessGateway(ctx, graph.NewMemory(), nil, handler)
+	store, err := extlib.OpenStore(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	gw, err := NewInProcessGateway(ctx, store, nil, handler)
 	if err != nil {
 		t.Fatal(err)
 	}

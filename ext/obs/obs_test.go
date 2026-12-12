@@ -8,9 +8,10 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/webong/ext/pkg/ext-go/engine"
+	engine "github.com/webong/ext/pkg/ext-go/engine/plugin"
 	"github.com/webong/vigilante/internal/alert"
 	"github.com/webong/vigilante/internal/flow"
 )
@@ -194,7 +195,7 @@ func TestExtPluginEndToEnd(t *testing.T) {
 		bridge.SetBroker(broker)
 		sctx, cancel := context.WithCancel(context.Background())
 		req := httptest.NewRequest(http.MethodGet, "/stream?severity=high", nil).WithContext(sctx)
-		rr := httptest.NewRecorder()
+		rr := &syncRecorder{ResponseRecorder: httptest.NewRecorder()}
 		done := make(chan struct{})
 		go func() {
 			bridge.ServeHTTP(rr, req)
@@ -203,7 +204,7 @@ func TestExtPluginEndToEnd(t *testing.T) {
 		// Wait briefly for subscription, then publish events and cancel.
 		for {
 			_ = broker.Ingest(ctx, flow.Event{FlowID: "f-stream-1", Severity: "critical", Verdict: "block"})
-			if strings.Contains(rr.Body.String(), "f-stream-1") {
+			if strings.Contains(rr.bodyString(), "f-stream-1") {
 				break
 			}
 		}
@@ -237,4 +238,27 @@ func TestBuildGuestDescriptor(t *testing.T) {
 	if !found {
 		t.Fatalf("contract %s@%s not in descriptor", ContractName, ContractVersion)
 	}
+}
+
+type syncRecorder struct {
+	mu sync.Mutex
+	*httptest.ResponseRecorder
+}
+
+func (s *syncRecorder) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ResponseRecorder.Write(p)
+}
+
+func (s *syncRecorder) Flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ResponseRecorder.Flush()
+}
+
+func (s *syncRecorder) bodyString() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ResponseRecorder.Body.String()
 }

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/webong/ext/res/system"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger/observation"
 	"github.com/webong/vigilante/ext/agent"
 	"github.com/webong/vigilante/internal/deps"
 )
@@ -30,12 +30,12 @@ func (c *Correlator) ResolveSocketOwner(ctx context.Context, targetAddr string) 
 		return cached, false
 	}
 
-	var matchedSnap *system.ProcessSnapshot
-	var matchedInfo *system.ProcessInfo
+	var matchedSnap *observation.ProcessSnapshot
+	var matchedInfo *observation.ProcessInfo
 
 	// 1. If a fallback PID is configured, inspect it first to check if it owns the target port.
 	if c.fallbackPID > 0 {
-		if snap, err := system.InspectProcess(ctx, c.fallbackPID, system.ProcessOptions{
+		if snap, err := c.sysGraph.InspectProcess(ctx, c.fallbackPID, observation.ProcessOptions{
 			MaxResources: 512,
 			Timeout:      2 * time.Second,
 		}); err == nil && len(snap.Processes) == 1 {
@@ -50,7 +50,7 @@ func (c *Correlator) ResolveSocketOwner(ctx context.Context, targetAddr string) 
 	// 2. If not owned by fallbackPID, scan caller-visible processes owned by the current user
 	// to discover which daemon/server process owns the listening port.
 	if matchedInfo == nil && port != "" {
-		if snap, info, found := scanProcessesForPort(ctx, port, c.fallbackPID); found {
+		if snap, info, found := c.scanProcessesForPort(ctx, port, c.fallbackPID); found {
 			matchedSnap = &snap
 			matchedInfo = &info
 		}
@@ -62,7 +62,7 @@ func (c *Correlator) ResolveSocketOwner(ctx context.Context, targetAddr string) 
 		if pid <= 0 {
 			pid = os.Getpid()
 		}
-		if snap, err := system.InspectProcess(ctx, pid, system.ProcessOptions{
+		if snap, err := c.sysGraph.InspectProcess(ctx, pid, observation.ProcessOptions{
 			MaxResources: 512,
 			Timeout:      2 * time.Second,
 		}); err == nil && len(snap.Processes) == 1 {
@@ -143,13 +143,13 @@ func (c *Correlator) ResolveSocketOwner(ctx context.Context, targetAddr string) 
 	return entry, true
 }
 
-func scanProcessesForPort(ctx context.Context, port string, skipPID int) (system.ProcessSnapshot, system.ProcessInfo, bool) {
-	all, err := system.DiscoverProcesses(ctx, system.ProcessOptions{
+func (c *Correlator) scanProcessesForPort(ctx context.Context, port string, skipPID int) (observation.ProcessSnapshot, observation.ProcessInfo, bool) {
+	all, err := c.sysGraph.ScanProcesses(ctx, observation.ProcessOptions{
 		MaxProcesses: 1024,
 		Timeout:      3 * time.Second,
 	})
 	if err != nil {
-		return system.ProcessSnapshot{}, system.ProcessInfo{}, false
+		return observation.ProcessSnapshot{}, observation.ProcessInfo{}, false
 	}
 
 	selfPID := os.Getpid()
@@ -173,7 +173,7 @@ func scanProcessesForPort(ctx context.Context, port string, skipPID int) (system
 			continue
 		}
 		inspected++
-		snap, err := system.InspectProcess(ctx, cand.PID, system.ProcessOptions{
+		snap, err := c.sysGraph.InspectProcess(ctx, cand.PID, observation.ProcessOptions{
 			MaxResources: 256,
 			Timeout:      750 * time.Millisecond,
 		})
@@ -185,10 +185,10 @@ func scanProcessesForPort(ctx context.Context, port string, skipPID int) (system
 			return snap, p, true
 		}
 	}
-	return system.ProcessSnapshot{}, system.ProcessInfo{}, false
+	return observation.ProcessSnapshot{}, observation.ProcessInfo{}, false
 }
 
-func processOwnsPort(p system.ProcessInfo, wantPort string) bool {
+func processOwnsPort(p observation.ProcessInfo, wantPort string) bool {
 	if wantPort == "" {
 		return false
 	}

@@ -4,20 +4,18 @@ import (
 	"context"
 	"testing"
 
-	"github.com/webong/ext/res/system"
-	"github.com/webong/ext/res/system/graph"
 	"github.com/webong/vigilante/ext/agent"
+	"github.com/webong/vigilante/internal/extlib"
 )
 
 func TestAcknowledgedAgentDoesNotCreateHostVerdict(t *testing.T) {
 	ctx := context.Background()
-	store := graph.NewMemory()
-	defer store.Close()
-	sys, err := system.New(store)
+	sys, err := extlib.OpenGraph(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw, err := agent.NewInProcessGateway(ctx, store, nil, func(context.Context, agent.EnrichedEnvelope) (agent.Verdict, error) {
+	defer sys.Close()
+	gw, err := agent.NewInProcessGateway(ctx, sys.Store, nil, func(context.Context, agent.EnrichedEnvelope) (agent.Verdict, error) {
 		return agent.Verdict{}, nil
 	})
 	if err != nil {

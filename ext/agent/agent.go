@@ -19,13 +19,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/webong/ext/pkg/ext-go/engine"
-	"github.com/webong/ext/pkg/ext-go/engine/guest/author"
-	"github.com/webong/ext/pkg/ext-go/engine/transport/inprocess"
-	"github.com/webong/ext/pkg/ext-go/engine/transport/jsonline"
-	"github.com/webong/ext/res/system"
-	"github.com/webong/ext/res/system/graph"
-	"github.com/webong/ext/res/system/network"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger/observation"
+	engine "github.com/webong/ext/pkg/ext-go/engine/plugin"
+	"github.com/webong/ext/pkg/ext-go/engine/plugin/guest/author"
+	"github.com/webong/ext/pkg/ext-go/engine/plugin/transport/inprocess"
+	"github.com/webong/ext/pkg/ext-go/engine/plugin/transport/jsonline"
+	"github.com/webong/ext/res/system/service/network"
 	"github.com/webong/vigilante/internal/deps"
 	"github.com/webong/vigilante/internal/redact"
 )
@@ -405,7 +405,7 @@ func ServeStdio(ctx context.Context, conn io.ReadWriteCloser, handler Handler) e
 
 // BuildHostReverseOptions builds the ReverseOptions that allow an agent to call
 // vigilante.host@v1/query-graph, read-source, and lookup-advisories during triage.
-func BuildHostReverseOptions(store graph.Store, repoIdx SourceReader) *engine.ReverseOptions {
+func BuildHostReverseOptions(store ledger.Store, repoIdx SourceReader) *engine.ReverseOptions {
 	if store == nil && repoIdx == nil {
 		return nil
 	}
@@ -433,13 +433,13 @@ func BuildHostReverseOptions(store graph.Store, repoIdx SourceReader) *engine.Re
 				}
 				ns := in.Namespace
 				if ns == "" {
-					ns = system.Namespace
+					ns = observation.Namespace
 				}
 				limit := in.Limit
 				if limit <= 0 || limit > 256 {
 					limit = 32
 				}
-				vertices, err := store.QueryVertices(ctx, graph.VertexQuery{
+				vertices, err := store.QueryVertices(ctx, ledger.VertexQuery{
 					Namespace: ns,
 					Kind:      in.Kind,
 					Limit:     limit,
@@ -512,7 +512,7 @@ type Gateway struct {
 
 // NewInProcessGateway constructs an in-process ext.plugin/v1 guest and opens a
 // verified host session with reverse graph, codebase, and advisory access.
-func NewInProcessGateway(ctx context.Context, store graph.Store, repoIdx SourceReader, handler Handler) (*Gateway, error) {
+func NewInProcessGateway(ctx context.Context, store ledger.Store, repoIdx SourceReader, handler Handler) (*Gateway, error) {
 	desc, guest, err := BuildGuest(handler)
 	if err != nil {
 		return nil, err
@@ -628,8 +628,8 @@ func DefaultBuiltInHandler(ctx context.Context, env EnrichedEnvelope) (Verdict, 
 	if (verdict.Severity == "high" || verdict.Severity == "critical") && engine.ReverseFrom(ctx) != nil {
 		revCaller := engine.ReverseFrom(ctx)
 		if revOut, err := author.Call(ctx, revCaller, ReverseQueryGraphMethod(), GraphQueryInput{
-			Namespace: system.Namespace,
-			Kind:      system.Namespace + "/process-resource",
+			Namespace: observation.Namespace,
+			Kind:      observation.Namespace + "/process-resource",
 			Limit:     64,
 		}); err == nil {
 			verdict.ReverseGraphQueried = true

@@ -9,31 +9,30 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"time"
 
-	"github.com/webong/ext/pkg/ext-go/engine"
-	"github.com/webong/ext/pkg/ext-go/engine/transport/jsonline"
-	"github.com/webong/ext/res/system/graph"
-	"github.com/webong/ext/res/system/supervisor"
+	cledger "github.com/webong/ext/pkg/ext-go/cengine/ledger"
+	"github.com/webong/ext/pkg/ext-go/cengine/ledger/supervisor"
+	engine "github.com/webong/ext/pkg/ext-go/engine/plugin"
+	"github.com/webong/ext/pkg/ext-go/engine/plugin/transport/jsonline"
 )
 
 // LaunchOptions configures an out-of-process codebase guest supervised by
-// res/system/supervisor.
+// cengine/ledger/supervisor.
 type LaunchOptions struct {
-	Store       graph.Store
+	Store       *cledger.NativeStore
 	Command     string
 	Args        []string
 	Environment map[string]string
 }
 
-// Launch starts Command under res/system/supervisor (checksum-pinned, leased,
+// Launch starts Command under the native C supervisor (checksum-pinned, leased,
 // terminated with the host), hands it the IPC address in IPCEnv, and returns a
 // Client once the guest completes the ext.plugin/v1 handshake and provides its
 // initial codebase snapshot. Closing the Client stops the process.
 func Launch(ctx context.Context, opts LaunchOptions) (*Client, error) {
 	if opts.Store == nil {
-		return nil, fmt.Errorf("codebase: graph store is required for supervisor")
+		return nil, fmt.Errorf("codebase: ledger store is required for supervisor")
 	}
 	if opts.Command == "" {
 		return nil, fmt.Errorf("codebase: command is required")
@@ -49,15 +48,24 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Client, error) {
 	defer ln.Close()
 	addr := ln.Addr().String()
 
-	sup, err := supervisor.New(supervisor.Options{
-		Graph:           opts.Store,
-		RequireChecksum: true,
-		OrphanPolicy:    supervisor.OrphanTerminate,
-		LeaseDuration:   15 * time.Second,
+	sup, err := supervisor.OpenNative(ctx, opts.Store, supervisor.NativeOptions{
+		RequireChecksum:   true,
+		OrphanPolicy:      "terminate",
+		LeaseMilliseconds: 15000,
 	})
 	if err != nil {
 		return nil, err
 	}
+	closeSup := func(stopCtx context.Context, id string) func(context.Context) error {
+		return func(c context.Context) error {
+			if id != "" {
+				_ = sup.Stop(c, id)
+				_, _ = sup.Await(c, id, supervisor.StateStopped, supervisor.StateCrashed)
+			}
+			return sup.Close()
+		}
+	}
+
 	env := map[string]string{IPCEnv: addr}
 	for k, v := range opts.Environment {
 		env[k] = v
@@ -65,7 +73,7 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Client, error) {
 
 	desc, _, err := BuildGuest(nopService{})
 	if err != nil {
-		_ = sup.Close(ctx)
+		_ = sup.Close()
 		return nil, err
 	}
 	connCh := make(chan net.Conn, 1)
@@ -79,8 +87,7 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Client, error) {
 		connCh <- conn
 	}()
 
-	var session atomic.Pointer[engine.Session]
-	inst, err := sup.Start(ctx, supervisor.Spec{
+	inst, err := sup.Start(ctx, supervisor.NativeSpec{
 		Artifact: supervisor.Artifact{
 			ID:       "vigilante-codebase-" + filepath.Base(opts.Command),
 			Revision: "v1",
@@ -92,49 +99,53 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Client, error) {
 		Endpoints: []supervisor.Endpoint{{
 			ID: "codebase-ipc", Address: addr, Transport: "tcp-jsonline", Direction: "bidirectional",
 		}},
-		ReadinessTimeout: 10 * time.Second,
-		ProtocolHandshake: func(hCtx context.Context, _ supervisor.Instance) error {
-			select {
-			case <-hCtx.Done():
-				return hCtx.Err()
-			case acceptErr := <-errCh:
-				return acceptErr
-			case conn := <-connCh:
-				sess, openErr := openSession(hCtx, desc, jsonline.NewClient(conn))
-				if openErr != nil {
-					_ = conn.Close()
-					return openErr
-				}
-				session.Store(sess)
-				return nil
-			}
-		},
-	})
+		AwaitReadiness:               true,
+		ReadinessTimeoutMilliseconds: 10000,
+	}, nil)
 	if err != nil {
-		_ = sup.Close(ctx)
+		_ = sup.Close()
 		return nil, err
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		cur, ierr := sup.Instance(inst.ID)
-		if ierr != nil || cur.State == supervisor.StateCrashed || cur.State == supervisor.StateStopped {
-			break
+	hCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	var sess *engine.Session
+	select {
+	case <-hCtx.Done():
+		_ = closeSup(ctx, inst.ID)(ctx)
+		return nil, fmt.Errorf("codebase plugin %s timed out waiting for IPC: %w", opts.Command, hCtx.Err())
+	case acceptErr := <-errCh:
+		_ = closeSup(ctx, inst.ID)(ctx)
+		return nil, acceptErr
+	case conn := <-connCh:
+		sess, err = openSession(hCtx, desc, jsonline.NewClient(conn))
+		if err != nil {
+			_ = conn.Close()
+			_ = closeSup(ctx, inst.ID)(ctx)
+			return nil, err
 		}
-		if sess := session.Load(); cur.State == supervisor.StateReady && sess != nil {
-			return NewSessionClient(ctx, sess, sup.Close)
-		}
-		time.Sleep(25 * time.Millisecond)
 	}
-	_ = sup.Close(ctx)
-	return nil, fmt.Errorf("codebase plugin %s failed to reach ready state", opts.Command)
+
+	running, err := sup.Await(hCtx, inst.ID, supervisor.StateRunning, supervisor.StateReady, supervisor.StateCrashed, supervisor.StateStopped)
+	if err != nil || running.State == supervisor.StateCrashed || running.State == supervisor.StateStopped {
+		_ = sess.Close(ctx)
+		_ = closeSup(ctx, inst.ID)(ctx)
+		return nil, fmt.Errorf("codebase plugin %s failed to reach running state: %v", opts.Command, err)
+	}
+	if err := sup.Ready(hCtx, inst.ID, running.PID, true); err != nil {
+		_ = sess.Close(ctx)
+		_ = closeSup(ctx, inst.ID)(ctx)
+		return nil, err
+	}
+	return NewSessionClient(ctx, sess, closeSup(ctx, inst.ID))
 }
 
 type nopService struct{}
 
-func (nopService) Snapshot() Snapshot                                  { return Snapshot{} }
-func (nopService) MatchRoute(string, string) (RouteHandler, bool)      { return RouteHandler{}, false }
-func (nopService) ReadSnippet(string, int, int) (string, error)        { return "", nil }
+func (nopService) Snapshot() Snapshot                             { return Snapshot{} }
+func (nopService) MatchRoute(string, string) (RouteHandler, bool) { return RouteHandler{}, false }
+func (nopService) ReadSnippet(string, int, int) (string, error)   { return "", nil }
 
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path)

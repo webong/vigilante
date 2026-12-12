@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	credential "github.com/webong/ext/res/system/credential/client"
+	credential "github.com/webong/ext/res/system/service/credential/client"
 	"github.com/webong/vigilante/ext/agent"
 	"github.com/webong/vigilante/internal/redact"
 )

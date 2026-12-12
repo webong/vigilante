@@ -1,0 +1,38 @@
+# Turnkey local stack: sample upstream app behind Vigilante reverse proxy
+# with Lookout operator console on http://127.0.0.1:9091/lookout/
+#
+# Start with:
+#   docker compose -f deploy/docker-compose.yml up --build
+#
+# Send traffic to http://127.0.0.1:8080 and inspect live flows + alerts
+# in Lookout at http://127.0.0.1:9091/lookout/ .
+services:
+  app:
+    image: hashicorp/http-echo:1.0
+    command: ["-listen=:3000", "-text=hello from upstream app"]
+
+  vigilante:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      - app
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9091:9091"
+    volumes:
+      - vigilante-state:/var/lib/vigilante
+    command:
+      - run
+      - reverse
+      - -listen=:8080
+      - -admin-listen=:9091
+      - -target=http://app:3000
+      - -agent=builtin
+      - -alert-file=/var/lib/vigilante/alerts.jsonl
+      - -history-file=/var/lib/vigilante/vigilante.db
+      - -obs=true
+      - -lookout=true
+
+volumes:
+  vigilante-state:

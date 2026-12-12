@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/webong/ext/res/system"
+	"github.com/webong/ext/res/system/service/process"
 )
 
 // DiscoverRoot infers the source root for a target service so Vigilante can
@@ -30,7 +30,7 @@ func DiscoverRoot(ctx context.Context, target string) string {
 	if pid <= 0 {
 		return ""
 	}
-	snap, err := system.InspectProcess(dctx, pid, system.ProcessOptions{MaxResources: 512, Timeout: 2 * time.Second})
+	snap, err := process.InspectProcess(dctx, pid, process.ProcessOptions{MaxResources: 512, Timeout: 2 * time.Second})
 	if err != nil || len(snap.Processes) == 0 {
 		return ""
 	}
@@ -59,7 +59,7 @@ func DiscoverRoot(ctx context.Context, target string) string {
 }
 
 func listeningPIDForPort(ctx context.Context, port string) int {
-	all, err := system.DiscoverProcesses(ctx, system.ProcessOptions{MaxProcesses: 1024, Timeout: 3 * time.Second})
+	all, err := process.DiscoverProcesses(ctx, process.ProcessOptions{MaxProcesses: 1024, Timeout: 3 * time.Second})
 	if err != nil {
 		return 0
 	}
@@ -71,7 +71,7 @@ func listeningPIDForPort(ctx context.Context, port string) int {
 			continue
 		}
 		inspected++
-		snap, err := system.InspectProcess(ctx, cand.PID, system.ProcessOptions{MaxResources: 256, Timeout: 750 * time.Millisecond})
+		snap, err := process.InspectProcess(ctx, cand.PID, process.ProcessOptions{MaxResources: 256, Timeout: 750 * time.Millisecond})
 		if err != nil || len(snap.Processes) != 1 {
 			continue
 		}
@@ -82,7 +82,7 @@ func listeningPIDForPort(ctx context.Context, port string) int {
 	return 0
 }
 
-func processListensOn(p system.ProcessInfo, port string) bool {
+func processListensOn(p process.ProcessInfo, port string) bool {
 	for _, r := range p.Resources {
 		if r.Kind != "socket" {
 			continue

@@ -26,9 +26,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/webong/ext/res/system"
-	"github.com/webong/ext/res/system/graph"
-	"github.com/webong/ext/res/system/supervisor"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger/observation"
 	"github.com/webong/vigilante/ext/agent"
 	"github.com/webong/vigilante/ext/executor"
 	"github.com/webong/vigilante/ext/lookout"
@@ -46,6 +45,7 @@ import (
 	"github.com/webong/vigilante/internal/decision"
 	"github.com/webong/vigilante/internal/deps"
 	"github.com/webong/vigilante/internal/egress"
+	"github.com/webong/vigilante/internal/extlib"
 	"github.com/webong/vigilante/internal/fleet"
 	"github.com/webong/vigilante/internal/flow"
 	policygate "github.com/webong/vigilante/internal/gate"
@@ -67,9 +67,23 @@ func main() {
 }
 
 func run(args []string, out io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "version", "-version", "--version":
+			fmt.Fprintln(out, versionString())
+			return nil
+		case "init":
+			return runInit(args[1:], out)
+		case "doctor":
+			return runDoctor(args[1:], out)
+		case "help":
+			args = []string{"-help"}
+		}
+	}
 	args = normalizeCommand(args)
 	fs := flag.NewFlagSet("vigilante", flag.ContinueOnError)
 	fs.SetOutput(out)
+	fs.Usage = func() { printUsage(out, fs) }
 
 	mode := fs.String("mode", "demo", "Placement: passive, reverse, middle, inline; utilities: demo, eval, agent-test; legacy modes remain supported")
 	protocol := fs.String("protocol", "http", "Protocol for reverse mode: http or tcp")
@@ -85,6 +99,7 @@ func run(args []string, out io.Writer) error {
 	passiveIface := fs.String("passive-iface", "", "Interface to passively sniff in -mode passive (e.g. eth0; requires root/CAP_NET_RAW)")
 	passivePorts := fs.String("passive-ports", "", "Comma-separated ports to capture in -mode passive (empty = all)")
 	listenAddr := fs.String("listen", "127.0.0.1:8080", "Address for vigilante middleware to listen on")
+	adminListen := fs.String("admin-listen", "", "Dedicated address for operator endpoints (/healthz, /metrics, /obs/*, /lookout/)")
 	sidecarListen := fs.String("sidecar-listen", "127.0.0.1:9090", "Listen address for -mode sidecar (ingress decision API: /v1/decide, /v1/check, /v1/observe)")
 	sidecarToken := fs.String("sidecar-token", "", "Bearer token required by -mode sidecar (prefer VIGILANTE_SIDECAR_TOKEN; required for a non-loopback bind)")
 	sidecarAllowRemote := fs.Bool("sidecar-allow-remote", false, "Allow -sidecar-listen to bind a non-loopback address (requires -sidecar-token)")
@@ -101,7 +116,7 @@ func run(args []string, out io.Writer) error {
 	evalJSON := fs.Bool("eval-json", false, "Emit the -mode eval report as a single JSON object")
 	evalMinRecall := fs.Float64("eval-min-recall", 0, "Fail -mode eval when recall is below this value (0 = no gate)")
 	evalMaxFPR := fs.Float64("eval-max-fpr", 1, "Fail -mode eval when the false-positive rate exceeds this value (1 = no gate)")
-	obsEnabled := fs.Bool("obs", true, "Enable the obs ext plugin (dashboard at /obs/dashboard + JSON API), when an alert store is present")
+	obsEnabled := fs.Bool("obs", true, "Enable the obs ext plugin (JSON API + SSE stream at /obs/*), when an alert or history store is present")
 	blockMode := fs.String("block-mode", "log", "Block enforcement mode: log (dry-run), iptables, or nft")
 	blockChain := fs.String("block-chain", "VIGILANTE", "iptables/nft chain name for block enforcement")
 	blockThreshold := fs.Int("block-threshold", 0, "Auto-block a source after N qualifying verdicts within -block-window (0 = disabled)")
@@ -222,6 +237,9 @@ func run(args []string, out io.Writer) error {
 		decoderArgs = append(decoderArgs, cfg.DecoderArgs...)
 	}
 	applyStr(set["transports"], transports, cfg.Transports)
+	if !set["inline-queue"] && cfg.InlineQueueSet {
+		*inlineQueue = cfg.InlineQueue
+	}
 	applyStr(set["agent"], agentKind, cfg.Agent)
 	applyStr(set["agent-command"], agentCommand, cfg.AgentCommand)
 	applyStr(set["agent-dir"], agentDir, cfg.AgentDir)
@@ -234,6 +252,7 @@ func run(args []string, out io.Writer) error {
 	}
 	applyStr(set["gateway"], gatewayPosture, cfg.Gateway)
 	applyStr(set["listen"], listenAddr, cfg.Listen)
+	applyStr(set["admin-listen"], adminListen, cfg.AdminListen)
 	applyStr(set["sidecar-listen"], sidecarListen, cfg.SidecarListen)
 	applyStr(set["sidecar-token"], sidecarToken, cfg.SidecarToken)
 	applyBool(set["sidecar-allow-remote"], sidecarAllowRemote, cfg.SidecarAllowRemote)
@@ -407,21 +426,12 @@ func run(args []string, out io.Writer) error {
 		remoteDecisions = decision.NewSet()
 	}
 
-	var store graph.Store
-	if *graphFile != "" {
-		store, err = graph.OpenFile(*graphFile)
-		if err != nil {
-			return fmt.Errorf("open graph file: %w", err)
-		}
-	} else {
-		store = graph.NewMemory()
-	}
-	defer store.Close()
-
-	sysGraph, err := system.New(store)
+	sysGraph, err := extlib.OpenGraph(ctx, *graphFile)
 	if err != nil {
-		return fmt.Errorf("init ext.system graph: %w", err)
+		return fmt.Errorf("init ext ledger graph: %w", err)
 	}
+	defer sysGraph.Close()
+	store := sysGraph.Store
 
 	// Codebase mapping is a detachable ext feature (ext/codebase,
 	// vigilante.codebase@v1). When detached or unconfigured, repoIdx is nil.
@@ -829,6 +839,21 @@ func run(args []string, out io.Writer) error {
 	}
 
 	if *mode == "server" {
+		if *adminListen != "" {
+			go serveAdmin(ctx, out, *adminListen, nil, alertStatsOf(alertStore), obsBridge, lookoutBridge, obsMetrics)
+		}
+		printStartupSummary(out, startupSummary{
+			Mode:        *mode,
+			Agent:       "fleet-server",
+			BlockMode:   *blockMode,
+			DryRun:      *actionDryRun,
+			AdminListen: *adminListen,
+			Listen:      *listenAddr,
+			TLS:         *tlsCert != "" && *tlsKey != "",
+			HasObs:      obsBridge != nil,
+			HasLookout:  lookoutBridge != nil,
+			AuthEnabled: *lookoutToken != "" || *obsToken != "",
+		})
 		return runServerMode(ctx, out, *listenAddr, *tlsCert, *tlsKey, historyStore, publisher, decisions, alertStore, obsBridge, lookoutBridge, obsMetrics)
 	}
 
@@ -976,6 +1001,34 @@ func run(args []string, out io.Writer) error {
 		return fmt.Errorf("refresh baseline: %w", err)
 	}
 
+	// When -admin-listen is set, host /healthz, /metrics, /obs/*, and /lookout/
+	// on the dedicated operator listener so public traffic listeners stay clean
+	// and non-HTTP modes (inline, passive, middle/sidecar) gain full console access.
+	inlineObs, inlineLookout, inlineMetrics := obsBridge, lookoutBridge, obsMetrics
+	if *adminListen != "" && *mode != "demo" && *mode != "eval" && *mode != "agent-test" && *mode != "agent-worker" {
+		inlineObs, inlineLookout, inlineMetrics = nil, nil, nil
+	}
+	startDedicatedAdmin := func(q *tap.MirrorQueue) {
+		if *adminListen != "" {
+			go serveAdmin(ctx, out, *adminListen, q, alertStatsOf(alertStore), obsBridge, lookoutBridge, obsMetrics)
+		}
+	}
+
+	if *mode != "demo" && *mode != "eval" && *mode != "agent-test" && *mode != "agent-worker" {
+		printStartupSummary(out, startupSummary{
+			Mode:        *mode,
+			Agent:       firstNonEmpty(*agentKind, "builtin"),
+			BlockMode:   *blockMode,
+			DryRun:      *actionDryRun,
+			AdminListen: *adminListen,
+			Listen:      *listenAddr,
+			TLS:         *tlsCert != "" && *tlsKey != "",
+			HasObs:      obsBridge != nil,
+			HasLookout:  lookoutBridge != nil,
+			AuthEnabled: *lookoutToken != "" || *obsToken != "",
+		})
+	}
+
 	switch *mode {
 	case "inline":
 		selected, err := tap.ParseProtocols(*transports)
@@ -994,17 +1047,21 @@ func run(args []string, out io.Writer) error {
 		queue.SetSampleRate(*sampleRate)
 		registerQueue(queue)
 		queue.Drain(ctx, 2, func(ctx context.Context, ev agent.PacketEvent) { _, _ = corr.ProcessPacket(ctx, ev) })
+		startDedicatedAdmin(queue)
 		fmt.Fprintf(out, "[vigilante] inline NFQUEUE %d; install scoped netfilter queue rules to select traffic\n", *inlineQueue)
 		return tap.RunInline(ctx, uint16(*inlineQueue), queue, polGate, selected)
 	case "demo":
 		return runDemo(ctx, out, corr, store, *supervisedAgent, *sampleRate)
 	case "http":
-		return runHTTPProxy(ctx, out, corr, *listenAddr, *targetAddr, *queueSize, *tlsCert, *tlsKey, polGate, alertStore, *sampleRate, obsBridge, lookoutBridge, obsMetrics)
+		startDedicatedAdmin(nil)
+		return runHTTPProxy(ctx, out, corr, *listenAddr, *targetAddr, *queueSize, *tlsCert, *tlsKey, polGate, alertStore, *sampleRate, inlineObs, inlineLookout, inlineMetrics)
 	case "tcp":
-		return runTCPProxy(ctx, out, corr, *listenAddr, *targetAddr, *queueSize, polGate, *sampleRate, *tlsCert, *tlsKey, alertStore, obsBridge, lookoutBridge, obsMetrics)
+		return runTCPProxy(ctx, out, corr, *listenAddr, *adminListen, *targetAddr, *queueSize, polGate, *sampleRate, *tlsCert, *tlsKey, alertStore, obsBridge, lookoutBridge, obsMetrics)
 	case "middleware":
-		return runMiddlewareMode(ctx, out, corr, *listenAddr, *targetAddr, *queueSize, *tlsCert, *tlsKey, polGate, alertStore, *sampleRate, obsBridge, lookoutBridge, obsMetrics)
+		startDedicatedAdmin(nil)
+		return runMiddlewareMode(ctx, out, corr, *listenAddr, *targetAddr, *queueSize, *tlsCert, *tlsKey, polGate, alertStore, *sampleRate, inlineObs, inlineLookout, inlineMetrics)
 	case "sidecar":
+		startDedicatedAdmin(nil)
 		return runSidecar(ctx, out, corr, sidecarOptions{
 			Engine:      polEngine,
 			Listen:      *sidecarListen,
@@ -1021,16 +1078,18 @@ func run(args []string, out io.Writer) error {
 			// External forwards to the existing gateway, so target is optional.
 			*targetAddr = gwExternal
 		}
-		return runGatewayMode(ctx, out, corr, *listenAddr, *targetAddr, *plannerURL, *plannerToken, *tlsCert, *tlsKey, *queueSize, polGate, alertStore, *sampleRate, gwPosture, gwExternal, obsBridge, lookoutBridge, obsMetrics)
+		startDedicatedAdmin(nil)
+		return runGatewayMode(ctx, out, corr, *listenAddr, *targetAddr, *plannerURL, *plannerToken, *tlsCert, *tlsKey, *queueSize, polGate, alertStore, *sampleRate, gwPosture, gwExternal, inlineObs, inlineLookout, inlineMetrics)
 	case "passive":
 		if decoderEnabled {
+			startDedicatedAdmin(nil)
 			iface := *passiveIface
 			if *captureFile != "" {
 				iface = ""
 			}
 			return tap.RunDecoder(ctx, tap.DecoderOptions{Command: *decoderCommand, Args: decoderArgs, Interface: iface, CaptureFile: *captureFile, KeyLogFile: *tlsKeyLog, KeyLogCredential: *tlsKeyCredential}, func(ev agent.PacketEvent) { _, _ = corr.ProcessPacket(ctx, ev) })
 		}
-		return runPassiveMode(ctx, out, corr, *passiveIface, *passivePorts, *queueSize, *sampleRate, alertStore, obsBridge, lookoutBridge, obsMetrics)
+		return runPassiveMode(ctx, out, corr, *passiveIface, *passivePorts, *adminListen, *queueSize, *sampleRate, alertStore, obsBridge, lookoutBridge, obsMetrics)
 	default:
 		return fmt.Errorf("unsupported mode %q (choose demo, http, tcp, middleware, gateway, passive, sidecar, server, eval, agent-test, or agent-worker)", *mode)
 	}
@@ -1547,7 +1606,7 @@ func headerValue(headers map[string]string, name string) string {
 	return ""
 }
 
-func runDemo(ctx context.Context, out io.Writer, corr *correlator.Correlator, store graph.Store, supervised bool, sampleRate float64) error {
+func runDemo(ctx context.Context, out io.Writer, corr *correlator.Correlator, store ledger.Store, supervised bool, sampleRate float64) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -1628,7 +1687,7 @@ func runDemo(ctx context.Context, out io.Writer, corr *correlator.Correlator, st
 	if err != nil {
 		return err
 	}
-	sysSnap, err := store.Snapshot(ctx, system.Namespace)
+	sysSnap, err := store.Snapshot(ctx, observation.Namespace)
 	if err != nil {
 		return err
 	}
@@ -1639,7 +1698,7 @@ func runDemo(ctx context.Context, out io.Writer, corr *correlator.Correlator, st
 	fmt.Fprintf(out, "  • %s namespace: %d vertices, %d edges (revision %d)\n",
 		vigSnap.Namespace, len(vigSnap.Vertices), len(vigSnap.Edges), vigSnap.Revision)
 	if supervised {
-		if rtSnap, err := store.Snapshot(ctx, supervisor.RuntimeNamespace); err == nil {
+		if rtSnap, err := store.Snapshot(ctx, "ext.runtime"); err == nil {
 			fmt.Fprintf(out, "  • %s namespace: %d vertices, %d edges (revision %d)\n",
 				rtSnap.Namespace, len(rtSnap.Vertices), len(rtSnap.Edges), rtSnap.Revision)
 		}
@@ -1696,7 +1755,7 @@ func runHTTPProxy(ctx context.Context, out io.Writer, corr *correlator.Correlato
 	return nil
 }
 
-func runTCPProxy(ctx context.Context, out io.Writer, corr *correlator.Correlator, listenAddr, targetAddr string, queueSize int, httpGate tap.PolicyGate, sampleRate float64, tlsCert, tlsKey string, alertStore *alert.Store, obsB *obs.Bridge, lookoutB *lookout.Bridge, obsM func(http.ResponseWriter)) error {
+func runTCPProxy(ctx context.Context, out io.Writer, corr *correlator.Correlator, listenAddr, adminAddr, targetAddr string, queueSize int, httpGate tap.PolicyGate, sampleRate float64, tlsCert, tlsKey string, alertStore *alert.Store, obsB *obs.Bridge, lookoutB *lookout.Bridge, obsM func(http.ResponseWriter)) error {
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return err
@@ -1720,12 +1779,13 @@ func runTCPProxy(ctx context.Context, out io.Writer, corr *correlator.Correlator
 		}
 	}
 
-	// TCP has no HTTP listener of its own; expose status/obs/lookout on a small
-	// sidecar port (listenAddr with the port offset by +10000 is fragile, so we
-	// use an explicit admin listener only when obs or lookout is enabled).
-	if obsB != nil || lookoutB != nil || obsM != nil {
-		adminAddr := adminAddrFor(listenAddr)
-		go serveTCPAdmin(ctx, out, adminAddr, queue, alertStatsOf(alertStore), obsB, lookoutB, obsM)
+	// TCP has no HTTP listener of its own; expose status/obs/lookout on
+	// -admin-listen (or a derived loopback sidecar port when unset).
+	if adminAddr != "" || obsB != nil || lookoutB != nil || obsM != nil {
+		if adminAddr == "" {
+			adminAddr = adminAddrFor(listenAddr)
+		}
+		go serveAdmin(ctx, out, adminAddr, queue, alertStatsOf(alertStore), obsB, lookoutB, obsM)
 	}
 
 	go func() {
@@ -1768,20 +1828,88 @@ func adminAddrFor(listenAddr string) string {
 	return net.JoinHostPort(host, strconv.Itoa(port+10000))
 }
 
-// serveTCPAdmin runs the status/obs/lookout HTTP surface for TCP mode on a sidecar
-// listener so /healthz, /metrics, the obs dashboard, and lookout remain reachable.
-func serveTCPAdmin(ctx context.Context, out io.Writer, addr string, queue *tap.MirrorQueue, alertS status.AlertStats, obsB *obs.Bridge, lookoutB *lookout.Bridge, obsM func(http.ResponseWriter)) {
-	mux := withStatus(http.NotFoundHandler(), queue, alertS, obsB, lookoutB, obsM)
-	srv := &http.Server{Addr: addr, Handler: mux}
+// adminHandler builds the HTTP handler for the dedicated operator listener.
+func adminHandler(queue *tap.MirrorQueue, alertS status.AlertStats, obsB *obs.Bridge, lookoutB *lookout.Bridge, obsM func(http.ResponseWriter)) http.Handler {
+	rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			if lookoutB != nil {
+				http.Redirect(w, r, "/lookout/", http.StatusFound)
+				return
+			}
+			if obsB != nil {
+				http.Redirect(w, r, "/obs/summary", http.StatusFound)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	})
+	return withStatus(rootHandler, queue, alertS, obsB, lookoutB, obsM)
+}
+
+// serveAdmin runs the status/obs/lookout HTTP surface on a dedicated operator
+// listener so /healthz, /metrics, /obs/*, and /lookout/ remain reachable in
+// every mode (and can be separated from public traffic listeners).
+func serveAdmin(ctx context.Context, out io.Writer, addr string, queue *tap.MirrorQueue, alertS status.AlertStats, obsB *obs.Bridge, lookoutB *lookout.Bridge, obsM func(http.ResponseWriter)) {
+	srv := &http.Server{Addr: addr, Handler: adminHandler(queue, alertS, obsB, lookoutB, obsM)}
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
-	fmt.Fprintf(out, "[vigilante] tcp admin surface on http://%s (healthz/metrics/obs/lookout)\n", addr)
+	fmt.Fprintf(out, "[vigilante] admin surface on http://%s (healthz/metrics/obs/lookout)\n", addr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		fmt.Fprintf(out, "[vigilante] tcp admin: %v\n", err)
+		fmt.Fprintf(out, "[vigilante] admin surface: %v\n", err)
+	}
+}
+
+type startupSummary struct {
+	Mode        string
+	Agent       string
+	BlockMode   string
+	DryRun      bool
+	Listen      string
+	AdminListen string
+	TLS         bool
+	HasObs      bool
+	HasLookout  bool
+	AuthEnabled bool
+}
+
+func printStartupSummary(out io.Writer, s startupSummary) {
+	posture := s.BlockMode
+	if posture == "" {
+		posture = "log"
+	}
+	if s.DryRun {
+		posture += " (dry-run)"
+	}
+	fmt.Fprintf(out, "[vigilante] %s | mode=%s agent=%s enforcement=%s\n",
+		versionString(), s.Mode, s.Agent, posture)
+
+	var surfaceHost string
+	scheme := "http"
+	if s.AdminListen != "" {
+		surfaceHost = s.AdminListen
+	} else if s.Mode == "http" || s.Mode == "middleware" || s.Mode == "gateway" || s.Mode == "server" {
+		surfaceHost = s.Listen
+		if s.TLS {
+			scheme = "https"
+		}
+	}
+	if surfaceHost != "" && (s.HasLookout || s.HasObs) {
+		authNote := "unauthenticated"
+		if s.AuthEnabled {
+			authNote = "bearer-token"
+		}
+		var endpoints []string
+		if s.HasLookout {
+			endpoints = append(endpoints, fmt.Sprintf("lookout=%s://%s/lookout/", scheme, surfaceHost))
+		}
+		if s.HasObs {
+			endpoints = append(endpoints, fmt.Sprintf("obs=%s://%s/obs/summary", scheme, surfaceHost))
+		}
+		fmt.Fprintf(out, "[vigilante] operator console (%s): %s\n", authNote, strings.Join(endpoints, " "))
 	}
 }
 

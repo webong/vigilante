@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/webong/ext/res/system/graph"
+	"github.com/webong/vigilante/internal/extlib"
 )
 
 func TestInProcessPluginSession(t *testing.T) {
@@ -87,7 +87,11 @@ func TestSupervisedCodebasePlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store := graph.NewMemory()
+	store, err := extlib.OpenStore(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
 	defer store.Close()
 
 	client, err := Launch(ctx, LaunchOptions{

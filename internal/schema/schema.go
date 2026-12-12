@@ -1,11 +1,11 @@
 // Package schema defines the vigilante.net consumer graph vocabulary on top of
-// github.com/webong/ext/res/system/graph.
+// github.com/webong/ext/pkg/ext-go/engine/ledger.
 package schema
 
 import (
-	"fmt"
+	"context"
 
-	"github.com/webong/ext/res/system/graph"
+	"github.com/webong/ext/pkg/ext-go/engine/ledger"
 )
 
 const (
@@ -31,59 +31,35 @@ const (
 	RelMatchesRoute  = Namespace + "/matches-route"
 )
 
-// Register registers the vigilante.net schema and relationship validator on store.
-func Register(store graph.Store) error {
-	return store.Register(graph.Schema{
+// Definition returns the declarative vigilante.net schema enforced by the C ledger.
+func Definition() ledger.Schema {
+	return ledger.Schema{
 		Namespace: Namespace,
 		Version:   Version,
-		Validate:  Validate,
-	})
+		Kinds: []string{
+			KindListener,
+			KindFlow,
+			KindProcessRef,
+			KindDependency,
+			KindNetTopology,
+			KindAgentAlert,
+			KindCodebase,
+			KindRouteHandler,
+		},
+		Relationships: []ledger.Relationship{
+			{Type: RelAcceptsFlow, From: KindListener, To: KindFlow},
+			{Type: RelOwnedBy, From: KindFlow, To: KindProcessRef},
+			{Type: RelDependsOn, From: KindProcessRef, To: KindDependency},
+			{Type: RelRoutesThrough, From: KindFlow, To: KindNetTopology},
+			{Type: RelTriggered, From: KindFlow, To: KindAgentAlert},
+			{Type: RelBuiltFrom, From: KindProcessRef, To: KindCodebase},
+			{Type: RelExposesRoute, From: KindCodebase, To: KindRouteHandler},
+			{Type: RelMatchesRoute, From: KindFlow, To: KindRouteHandler},
+		},
+	}
 }
 
-// Validate enforces vertex kinds and directed edge endpoint kinds within the
-// vigilante.net namespace.
-func Validate(view graph.View, tx graph.Transaction) error {
-	allowedKinds := map[string]bool{
-		KindListener:     true,
-		KindFlow:         true,
-		KindProcessRef:   true,
-		KindDependency:   true,
-		KindNetTopology:  true,
-		KindAgentAlert:   true,
-		KindCodebase:     true,
-		KindRouteHandler: true,
-	}
-	for _, v := range tx.Vertices {
-		if !allowedKinds[v.Kind] {
-			return fmt.Errorf("unsupported %s vertex kind %q", Namespace, v.Kind)
-		}
-	}
-
-	allowedRelations := map[string]struct{ from, to string }{
-		RelAcceptsFlow:   {KindListener, KindFlow},
-		RelOwnedBy:       {KindFlow, KindProcessRef},
-		RelDependsOn:     {KindProcessRef, KindDependency},
-		RelRoutesThrough: {KindFlow, KindNetTopology},
-		RelTriggered:     {KindFlow, KindAgentAlert},
-		RelBuiltFrom:     {KindProcessRef, KindCodebase},
-		RelExposesRoute:  {KindCodebase, KindRouteHandler},
-		RelMatchesRoute:  {KindFlow, KindRouteHandler},
-	}
-
-	for _, e := range tx.Edges {
-		expected, ok := allowedRelations[e.Type]
-		if !ok {
-			return fmt.Errorf("unsupported %s edge relationship %q", Namespace, e.Type)
-		}
-		from, fromOK := view.Vertex(Namespace, e.From)
-		to, toOK := view.Vertex(Namespace, e.To)
-		if !fromOK || !toOK {
-			return graph.ErrDanglingEdge
-		}
-		if from.Kind != expected.from || to.Kind != expected.to {
-			return fmt.Errorf("invalid endpoints for %q: got (%s -> %s), want (%s -> %s)",
-				e.Type, from.Kind, to.Kind, expected.from, expected.to)
-		}
-	}
-	return nil
+// Register registers the vigilante.net schema on store.
+func Register(ctx context.Context, store ledger.Store) error {
+	return store.Register(ctx, Definition())
 }

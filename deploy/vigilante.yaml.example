@@ -1,12 +1,14 @@
 # Vigilante example config (YAML). Run with:
 #   vigilante -config vigilante.yaml
-# CLI flags always override these values. All keys are optional.
-#
-# This replaces a long command line: everything you'd pass on the CLI can be
-# set here instead.
+# Validate before starting with:
+#   vigilante doctor -config vigilante.yaml
+# CLI flags always override file values. All keys are optional.
 
-# demo | http | tcp | middleware | gateway | passive | sidecar | eval | agent-test | agent-worker
-mode: http
+# Placement modes: reverse | passive | middle | inline | server
+# Utilities: demo | eval | agent-test
+# Legacy aliases (http, tcp, middleware, gateway, sidecar) remain supported.
+mode: reverse
+protocol: http              # for mode: reverse — http or tcp
 
 # Agent backend: builtin | opencode | claude | codex | cli | cli:<executable> | remote:<https-url> | supervised
 agent: builtin
@@ -19,15 +21,17 @@ agent_timeout: 30s
 # For a cloud agent, use agent: remote:https://agent.example.com/v1/triage
 # and set VIGILANTE_AGENT_TOKEN in the environment when authentication is needed.
 # Test either backend without starting a listener:
-#   vigilante -mode agent-test -agent opencode
-
-# Gateway posture (mode: gateway): local | external:<url>
-gateway: local
+#   vigilante agent-test -agent opencode
 
 listen: ":8080"
 target: "http://127.0.0.1:3000"
 
-# Ingress decision sidecar (mode: sidecar) used by the Traefik/nginx plugins.
+# Dedicated operator listener for /healthz, /metrics, /obs/*, and /lookout/.
+# Keeps admin/console routes off public traffic ports and makes Lookout
+# reachable in passive, middle, inline, and TCP modes.
+admin_listen: "127.0.0.1:9091"
+
+# Ingress decision sidecar (mode: middle / sidecar) used by nginx, Traefik, and Caddy.
 # A non-loopback listen needs both sidecar_allow_remote: true and a token.
 # sidecar_listen: 127.0.0.1:9090
 # sidecar_token: changeme          # prefer VIGILANTE_SIDECAR_TOKEN
@@ -47,10 +51,6 @@ target: "http://127.0.0.1:3000"
 # TLS on the public listener
 # tls_cert: /etc/vigilante/fullchain.pem
 # tls_key: /etc/vigilante/privkey.pem
-
-# Upstream route planner (fail-open)
-# planner_url: http://127.0.0.1:8081
-# planner_token: changeme
 
 # Policy rules — inline in this file. Alternatively point at a separate file
 # with `policy: /etc/vigilante/policy.yaml`.
@@ -73,33 +73,6 @@ policy:
       action: allow
       paths:
         - /healthz
-    # Rules may also match headers, user agents, and queries. Every dimension
-    # is ANDed; values within one dimension are ORed.
-    # - name: block-sqlmap
-    #   action: block
-    #   user_agents:
-    #     - "*sqlmap*"
-    #     - "Nikto*"
-    # - name: require-https
-    #   action: deny
-    #   headers:
-    #     - x-forwarded-proto=http
-    # - name: block-live-keys
-    #   action: deny
-    #   header_prefixes:
-    #     - x-api-key=sk_live_
-    # - name: injection-query
-    #   action: block
-    #   queries:
-    #     - "*union select*"
-    #     - "*jndi:*"
-    # - name: deny-admin-outside-office
-    #   action: deny
-    #   paths:
-    #     - /admin/*
-    #   not:
-    #     cidrs:
-    #       - 10.0.0.0/8
 
 # Enforcement backend for block verdicts.
 block_mode: log            # log (dry-run) | iptables | nft
@@ -118,16 +91,12 @@ actions:
   ttl: 1h                  # default lifetime of an applied decision
   max_ttl: 24h             # ceiling on any decision's lifetime
   # Remote action (any HTTP API: WAF, load balancer, ticketing, on-call).
-  # Add "notify" to `allow` to use it. URLs and the body are templates over
-  #   {target} {scope} {action} {reason} {ttl} {ref}
-  # The create response may return {"id":"..."} or {"revert_ref":"..."}; that
-  # handle is passed back as {ref} when the decision expires or is reverted.
+  # Add "notify" to `allow` to use it.
   # webhook: https://api.example.com/zones/ZONE/rules
   # webhook_body: '{"mode":"block","target":"{target}","note":"{reason}"}'
   # webhook_revert: https://api.example.com/zones/ZONE/rules/{ref}
-  # webhook_token: changeme   # sent as "Authorization: Bearer <token>"
-  # Executor plugins (ext.plugin/v1 vigilante.action@v1), launched under the
-  # supervisor and checksum-pinned. Add each plugin's capability id to `allow`.
+  # webhook_token: changeme
+  # Executor plugins (ext.plugin/v1 vigilante.action@v1):
   # plugins:
   #   - /opt/vigilante/cloudflare-waf
 
@@ -144,18 +113,35 @@ alerts:
   max_bytes: 10485760   # rotate after 10 MiB
   keep: 3
 
-# Metrics / graph / sampling
+# SQLite evidence store (enables history, review queue, SSE flows, and server mode)
+# history_file: /var/lib/vigilante/vigilante.db
+# history_retention: 168h
+
+# Observability API (/obs/*, /obs/stream) & Lookout operator console (/lookout/)
 queue_size: 1024
 sample_rate: 1.0            # 0..1 fraction of flows sent to the agent
-obs: true                   # dashboard + JSON API at /obs/*
+obs: true
+lookout: true
+# obs_token: changeme       # prefer VIGILANTE_OBS_TOKEN
+# lookout_token: changeme   # defaults to obs_token (or VIGILANTE_LOOKOUT_TOKEN)
 # graph_file: /var/lib/vigilante/graph.json
+
+# Fleet uplink (connect this sensor to a central `mode: server` instance):
+# server: https://vigilante-server.example.com
+# sensor_key: vg_...        # prefer VIGILANTE_SENSOR_KEY
+# server_insecure: false
 
 # Passive sensor (mode: passive)
 # passive_iface: eth0
 # passive_ports: 80,443,8080
+# decode_tls: true
+# tls_keylog: /run/my-app/sessions.keys
+
+# Inline Linux NFQUEUE enforcement (mode: inline)
+# inline_queue: 100
+# transports: tcp,udp,icmp,icmpv6
 
 # Detector eval (mode: eval): score the built-in detector against a corpus.
-# Fails when recall is below min_recall or false positives exceed max_fpr.
 # eval_corpus: deploy/eval/corpus.jsonl
 # eval_json: false
 # eval_min_recall: 0.85
